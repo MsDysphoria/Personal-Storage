@@ -1,575 +1,389 @@
+
 <!doctype html>
-
 <html lang="en">
-
 <head>
-
-<meta charset="utf-8" />
-
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Visualizer</title>
 
 <style>
-
-* { box-sizing: border-box; }
-
-
+* {
+    box-sizing: border-box;
+}
 
 html, body {
-
-width: 100%;
-
-height: 100%;
-
-margin: 0 !important;
-
-padding: 0 !important;
-
-background: transparent !important;
-
-overflow: hidden !important;
-
+    width: 100%;
+    height: 100%;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: transparent !important;
+    overflow: hidden !important;
 }
 
-
-
-body::before, body::after {
-
-content: none !important;
-
-display: none !important;
-
+body::before,
+body::after {
+    content: none !important;
+    display: none !important;
 }
 
-
-
-
-
-#pinkviz{
-
-position: fixed;
-
-    left:0;
-
-    right:0;
-
-    bottom:0;
-
-width: 100vw;
-
-height: 40vh;
-
-background: transparent !important;
-
-overflow: hidden;
-
+#pinkviz {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100vw;
+    height: 40vh;
+    background: transparent !important;
+    overflow: hidden;
 }
 
-
-
-#pinkviz canvas{
-
-position:absolute;
-
-inset:0;
-
-width:100%;
-
-height:100%;
-
-display:block;
-
-background: transparent !important;
-
+#pinkviz canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    background: transparent !important;
 }
-
 </style>
-
 </head>
 
-
-
 <body>
-
-
-
 <div id="pinkviz"></div>
 
-
-
 <script>
-
 (() => {
+    "use strict";
+
+    const host = document.getElementById("pinkviz");
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", {
+        alpha: true,
+        desynchronized: true
+    });
 
+    if (!ctx) return;
 
+    host.appendChild(canvas);
 
-const host = document.getElementById("pinkviz");
+    const FPS = 30;
+    const FRAME_TIME = 1000 / FPS;
+    const MAX_DPR = 1.25;
+    const WAVE_STEP = 8;
 
-const c = document.createElement("canvas");
+    const P1 = [255, 111, 174];
+    const P2 = [255, 46, 147];
 
-const ctx = c.getContext("2d", { alpha:true, desynchronized:true });
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const rnd = (a, b) => a + Math.random() * (b - a);
+    const irnd = (a, b) => Math.floor(rnd(a, b));
+
+    const rgba = (rgb, a) =>
+        `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
 
+    let width = 0;
+    let height = 0;
+    let scale = 1;
 
+    function resize() {
+        const rect = host.getBoundingClientRect();
 
-host.appendChild(c);
+        const newWidth = Math.max(1, Math.round(rect.width));
+        const newHeight = Math.max(1, Math.round(rect.height));
+        const newScale = Math.min(
+            MAX_DPR,
+            Math.max(1, window.devicePixelRatio || 1)
+        );
 
+        const pixelWidth = Math.round(newWidth * newScale);
+        const pixelHeight = Math.round(newHeight * newScale);
 
+        if (
+            canvas.width === pixelWidth &&
+            canvas.height === pixelHeight
+        ) {
+            return;
+        }
 
-const P1 = [255,111,174];
+        width = newWidth;
+        height = newHeight;
+        scale = newScale;
 
-const P2 = [255,46,147];
+        canvas.width = pixelWidth;
+        canvas.height = pixelHeight;
+    }
+
+    resize();
+
+    const resizeObserver = new ResizeObserver(resize);
+    resizeObserver.observe(host);
+    window.addEventListener("resize", resize, { passive: true });
+
+    const bins = 64;
+
+    const phase = new Float32Array(bins);
+    const speed = new Float32Array(bins);
+    const base = new Float32Array(bins);
+
+    const barColors = [];
+
+    for (let i = 0; i < bins; i++) {
+        const u = i / (bins - 1);
+
+        phase[i] = Math.random() * Math.PI * 2;
+        speed[i] = (0.8 + Math.random() * 1.6) * (0.6 + i / bins);
+        base[i] = 0.10 + Math.random() * 0.45;
+
+        const color = [
+            Math.round(lerp(P1[0], P2[0], u)),
+            Math.round(lerp(P1[1], P2[1], u)),
+            Math.round(lerp(P1[2], P2[2], u))
+        ];
 
+        barColors.push({
+            fill: rgba(color, 0.27),
+            glow: rgba(color, 0.08),
+            glitch: rgba(color, 0.6)
+        });
+    }
 
+    let energy = 0;
+    let target = 0;
+
+    let glitchHold = 0;
+    let timeWarp = 1;
+    let warpTarget = 1;
 
-const lerp=(a,b,t)=>a+(b-a)*t;
+    let lastFrame = performance.now();
 
-const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+    let rafId = 0;
 
-const rnd=(a,b)=>a+Math.random()*(b-a);
+    function schedule() {
+        if (!rafId && !document.hidden) {
+            rafId = requestAnimationFrame(tick);
+        }
+    }
 
-const irnd=(a,b)=>Math.floor(rnd(a,b));
+    function roundedBar(x, y, w, h, r) {
+        r = Math.min(r, w / 2, h / 2);
 
-const dpr=()=>Math.max(1,Math.min(2,window.devicePixelRatio||1));
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + r, r);
+        ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+        ctx.arcTo(x, y + h, x, y + h - r, r);
+        ctx.arcTo(x, y, x + r, y, r);
+        ctx.closePath();
+    }
 
+    function drawWave(now, k, energy, mid, amp, glitching) {
+        const kk = k / 2;
+        const color = k === 0 ? P1 : P2;
 
+        const ph = now / 900 + kk * 1.6 +
+            (glitching ? Math.sin(now / 35) * 0.3 : 0);
 
-function resize(){
+        const freq = 2.2 + kk * 1.8 +
+            (glitching ? 0.6 : 0);
+
+        ctx.beginPath();
 
-const r = host.getBoundingClientRect();
+        for (let x = 0; x <= width; x += WAVE_STEP) {
+            const u = x / width;
 
-const s = dpr();
+            let tear = 0;
 
-c.width  = Math.max(2, Math.floor(r.width  * s));
+            if (glitching) {
+                tear =
+                    Math.sin(u * 40 + now / 33) *
+                    (height * 0.003 + height * 0.010 * energy) +
+                    (Math.random() - 0.5) * height * 0.0015;
+            }
 
-c.height = Math.max(2, Math.floor(r.height * s));
+            const y =
+                mid +
+                Math.sin(u * Math.PI * freq + ph) * amp +
+                Math.sin(u * Math.PI * (freq * 0.6) - ph * 1.3) *
+                amp * 0.45 * (0.35 + 0.65 * energy) +
+                tear;
 
-}
+            if (x === 0) {
+                ctx.moveTo(x, y);
+            } else {
+                ctx.lineTo(x, y);
+            }
+        }
 
-resize();
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
 
-new ResizeObserver(resize).observe(host);
+        ctx.lineWidth = 16;
+        ctx.strokeStyle = rgba(color, 0.09);
+        ctx.stroke();
 
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = rgba(color, 0.28);
+        ctx.stroke();
+    }
 
+    function drawBars(energy, glitching) {
+        const padX = 18;
+        const padY = 22;
 
-const bins=64;
+        const usableW = width - padX * 2;
+        const baseY = height - padY;
+        const barW = usableW / bins;
 
-const phase=new Float32Array(bins);
+        const stomp = glitching ? 1.25 : 1;
 
-const speed=new Float32Array(bins);
+        for (let i = 0; i < bins; i++) {
+            const u = i / (bins - 1);
 
-const base=new Float32Array(bins);
+            const ph = phase[i] +
+                (performance.now() / 600) * speed[i] * timeWarp;
 
+            const wob = 0.55 + 0.45 * Math.sin(ph);
+            const fall = Math.sin(u * Math.PI);
 
+            const h =
+                (height * (0.10 + 0.42 * energy * stomp)) *
+                (base[i] + 0.65 * wob) *
+                (0.35 + 0.65 * fall);
 
-for(let i=0;i<bins;i++){
+            const x = padX + i * barW + barW * 0.15;
+            const w = barW * 0.70;
 
-phase[i]=Math.random()*Math.PI*2;
+            let y = baseY - h;
 
-speed[i]=(0.8+Math.random()*1.6)*(0.6+i/bins);
+            if (glitching && Math.random() < 0.14) {
+                y +=
+                    (Math.random() < 0.5 ? -1 : 1) *
+                    rnd(0, height * 0.05) *
+                    (0.35 + 0.65 * energy);
+            }
 
-base[i]=0.10+Math.random()*0.45;
+            const colors = barColors[i];
+            const radius = Math.min(6, w / 2);
 
-}
+            roundedBar(x - 1.5, y - 1.5, w + 3, h + 1.5, radius);
+            ctx.fillStyle = colors.glow;
+            ctx.fill();
 
+            roundedBar(x, y, w, h, radius);
+            ctx.fillStyle = colors.fill;
+            ctx.fill();
+        }
+    }
 
+    function drawGlitch(energy) {
+        const slices = irnd(5, 10);
 
-let energy=0, target=0, t0=performance.now();
+        ctx.globalCompositeOperation = "source-over";
 
+        for (let i = 0; i < slices; i++) {
+            const y = rnd(0, height);
+            const x = rnd(-width * 0.02, width * 0.02);
+            const w = rnd(width * 0.05, width * 0.20);
+            const h = rnd(1, 2.5);
 
+            ctx.globalAlpha =
+                (0.08 + 0.12 * Math.random()) *
+                (0.25 + 0.75 * energy);
 
-const FPS = 40;
+            ctx.fillStyle =
+                Math.random() < 0.5 ? rgba(P1, 1) : rgba(P2, 1);
 
-const FRAME_TIME = 1000 / FPS;
+            ctx.fillRect(x, y, w, h);
+        }
 
-let lastFrame = 0;
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "lighter";
+    }
 
+    function tick(now) {
+        rafId = 0;
 
+        if (document.hidden) return;
 
-let glitchHold = 0;
+        if (now - lastFrame < FRAME_TIME) {
+            schedule();
+            return;
+        }
 
-let timeWarp = 1;
+        const dt = Math.min(0.05, (now - lastFrame) / 1000);
+        lastFrame = now;
 
-let warpTarget = 1;
+        const smooth = 1 - Math.exp(-dt * 2.5);
+        if (glitchHold <= 0 && Math.random() < 0.018) {
+            glitchHold = rnd(0.10, 0.30);
+            warpTarget = rnd(0.55, 1.6);
+        } else {
+            glitchHold = Math.max(0, glitchHold - dt);
 
+            if (glitchHold === 0) {
+                warpTarget = 1;
+            }
+        }
 
+        timeWarp = lerp(timeWarp, warpTarget, smooth);
 
-function rgba(rgb,a){
+        const wander =
+            0.55 +
+            0.45 * Math.sin(now / 1400) *
+            Math.sin(now / 2100);
 
-return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
+        target = clamp(
+            wander + (Math.random() - 0.5) * 0.08,
+            0.10,
+            1.0
+        );
 
-}
+        energy = lerp(energy, target, smooth);
 
+        const glitching = glitchHold > 0;
 
+        ctx.setTransform(scale, 0, 0, scale, 0, 0);
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-over";
 
-function tick(now){
+        ctx.clearRect(0, 0, width, height);
 
+        ctx.globalCompositeOperation = "lighter";
 
+        const mid = height * 0.55;
+        const amp = height * (0.10 + 0.18 * energy);
 
+        // Waveforms.
+        for (let k = 0; k < 3; k++) {
+            drawWave(now, k, energy, mid, amp, glitching);
+        }
 
+        drawBars(energy, glitching);
 
-if (now - lastFrame < FRAME_TIME) {
+        // Occasional glitch overlay.
+        if (glitching) {
+            drawGlitch(energy);
+        }
 
-requestAnimationFrame(tick);
+        schedule();
+    }
 
-return;
+    document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+            if (rafId) {
+                cancelAnimationFrame(rafId);
+                rafId = 0;
+            }
+        } else {
+            lastFrame = performance.now();
+            schedule();
+        }
+    });
 
-}
-
-lastFrame = now;
-
-
-
-const rawDt=Math.min(0.04,(now-t0)/1000);
-
-t0=now;
-
-
-
-if(glitchHold<=0 && Math.random()<0.018){
-
-glitchHold = rnd(0.10,0.30);
-
-warpTarget = rnd(0.55,1.6);
-
-}else{
-
-glitchHold = Math.max(0, glitchHold - rawDt);
-
-if(glitchHold===0) warpTarget = 1;
-
-}
-
-
-
-timeWarp = lerp(timeWarp, warpTarget, 0.06);
-
-
-
-const wander=0.55+0.45*Math.sin(now/1400)*Math.sin(now/2100);
-
-target=clamp(wander+(Math.random()-0.5)*0.08,0.10,1.0);
-
-energy=lerp(energy,target,0.06);
-
-
-
-const W=c.width,H=c.height;
-
-
-
-/* HARD guarantee: clear to transparent */
-
-ctx.setTransform(1,0,0,1,0,0);
-
-ctx.globalCompositeOperation="source-over";
-
-ctx.clearRect(0,0,W,H);
-
-
-
-ctx.save();
-
-ctx.globalCompositeOperation="lighter";
-
-
-
-const mid=H*0.55;
-
-const amp=H*(0.10+0.18*energy);
-
-
-
-for(let k=0;k<3;k++){
-
-
-
-const kk=k/2;
-
-const col=kk<0.5?P1:P2;
-
-
-
-ctx.beginPath();
-
-
-
-const ph=now/900+kk*1.6 + (glitchHold>0?Math.sin(now/35)*0.3:0);
-
-const freq=2.2+kk*1.8 + (glitchHold>0?0.6:0);
-
-
-
-for(let x=0;x<=W;x+=6*dpr()){
-
-
-
-const u=x/W;
-
-
-
-const tear =
-
-(glitchHold>0)
-
-? (Math.sin(u*40 + now/33) * (H*0.003 + H*0.010*energy) + (Math.random()-0.5)*H*0.0015)
-
-: 0;
-
-
-
-const y=
-
-mid
-
-+ Math.sin(u*Math.PI*freq+ph)*amp
-
-+ Math.sin(u*Math.PI*(freq*0.6)-ph*1.3)*amp*0.45*(0.35+0.65*energy)
-
-+ tear;
-
-
-
-if(x===0) ctx.moveTo(x,y);
-
-else ctx.lineTo(x,y);
-
-
-
-}
-
-
-
-ctx.lineWidth=(10+8*energy)*dpr();
-
-ctx.strokeStyle=rgba(col,0.12);
-
-ctx.shadowColor=rgba(col,0.65);
-
-ctx.shadowBlur=(20+28*energy)*dpr();
-
-
-
-ctx.stroke();
-
-
-
-}
-
-
-
-const padX=18*dpr(), padY=22*dpr();
-
-const usableW=W-padX*2;
-
-const baseY=H-padY;
-
-const barW=usableW/bins;
-
-
-
-for(let i=0;i<bins;i++){
-
-
-
-const u=i/(bins-1);
-
-
-
-const ph=phase[i]+(now/600)*speed[i]*timeWarp;
-
-
-
-const wob=0.55+0.45*Math.sin(ph);
-
-
-
-const fall=Math.sin(u*Math.PI);
-
-
-
-const stomp = (glitchHold>0 ? 1.25 : 1);
-
-
-
-const h=(H*(0.10+0.42*energy*stomp))*
-
-(base[i]+0.65*wob)*(0.35+0.65*fall);
-
-
-
-const x=padX+i*barW+barW*0.15;
-
-const w=barW*0.70;
-
-
-
-let y=baseY-h;
-
-
-
-if(glitchHold>0 && Math.random()<0.14){
-
-y += (Math.random()<0.5?-1:1) * rnd(0, H*0.05) * (0.35+0.65*energy);
-
-}
-
-
-
-const mix=u;
-
-
-
-const col=[
-
-Math.round(lerp(P1[0],P2[0],mix)),
-
-Math.round(lerp(P1[1],P2[1],mix)),
-
-Math.round(lerp(P1[2],P2[2],mix)),
-
-];
-
-
-
-const r=Math.min(10*dpr(),w/2);
-
-
-
-ctx.shadowColor=rgba(col,0.6);
-
-ctx.shadowBlur=(14+22*energy)*dpr();
-
-
-
-ctx.fillStyle=rgba(col,0.22+0.10*energy);
-
-
-
-ctx.beginPath();
-
-
-
-ctx.moveTo(x+r,y);
-
-ctx.arcTo(x+w,y,x+w,y+r,r);
-
-ctx.arcTo(x+w,baseY,x+w-r,baseY,r);
-
-ctx.arcTo(x,baseY,x,baseY-r,r);
-
-ctx.arcTo(x,y,x+r,y,r);
-
-ctx.closePath();
-
-
-
-ctx.fill();
-
-
-
-}
-
-
-
-if(glitchHold>0){
-
-
-
-const slices = irnd(5, 12);
-
-
-
-for(let s=0;s<slices;s++){
-
-
-
-const sh = irnd(6, Math.max(10, H*0.08));
-
-const sy = irnd(0, H-sh);
-
-
-
-const dx = irnd(-W*0.03, W*0.03);
-
-const sx = irnd(0, W*0.02);
-
-
-
-ctx.drawImage(c, sx, sy, W - sx, sh, dx, sy, W - sx, sh);
-
-
-
-}
-
-
-
-ctx.save();
-
-
-
-ctx.globalCompositeOperation = "source-atop";
-
-
-
-const step = Math.max(2, Math.floor(3*dpr()));
-
-
-
-for (let y = 0; y < H; y += step) {
-
-
-
-const col = (Math.random() < 0.5) ? P1 : P2;
-
-
-
-ctx.globalAlpha = (0.03 + 0.07*Math.random()) * (0.25 + 0.75*energy);
-
-
-
-ctx.fillStyle = rgba(col, 1);
-
-
-
-ctx.fillRect(0, y, W, 1*dpr());
-
-
-
-}
-
-
-
-ctx.restore();
-
-
-
-}
-
-
-
-ctx.restore();
-
-
-
-requestAnimationFrame(tick);
-
-
-
-}
-
-
-
-requestAnimationFrame(tick);
-
-
+    schedule();
 
 })();
-
 </script>
-
-
-
 </body>
-
 </html>
