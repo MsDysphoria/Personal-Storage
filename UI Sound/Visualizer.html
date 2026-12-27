@@ -26,6 +26,7 @@ body::after {
     display: none !important;
 }
 
+
 #pinkviz {
     position: fixed;
     left: 0;
@@ -35,6 +36,8 @@ body::after {
     height: 40vh;
     background: transparent !important;
     overflow: hidden;
+    pointer-events: none !important;
+    z-index: 0;
 }
 
 #pinkviz canvas {
@@ -44,7 +47,9 @@ body::after {
     height: 100%;
     display: block;
     background: transparent !important;
+    pointer-events: none !important;
 }
+
 </style>
 </head>
 
